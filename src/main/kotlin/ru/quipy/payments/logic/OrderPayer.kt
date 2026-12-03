@@ -5,6 +5,7 @@ import io.micrometer.core.instrument.MeterRegistry
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Service
 import ru.quipy.common.utils.NamedThreadFactory
 import ru.quipy.core.EventSourcingService
@@ -20,6 +21,8 @@ import kotlin.math.ceil
 class OrderPayer(
     registry: MeterRegistry,
     accountProperties: List<PaymentAccountProperties>,
+    @Value("\${payment.executor.workers:0}") configuredWorkers: Int,
+    @Value("\${payment.executor.queue-capacity:0}") configuredQueueCapacity: Int,
 ) {
     companion object {
         private const val QUEUE_WAIT_MILLIS = 500L
@@ -39,17 +42,17 @@ class OrderPayer(
     private val deadlineRejectedCounter = registry.counter("payment.rejected", "reason", "deadline")
     private val processingTimeMillis = accountProperties.sumOf { it.averageProcessingTime.toMillis().coerceAtLeast(1) }
     private val requestRate = accountProperties.minOf { it.rateLimitPerSec.toDouble() }
+    private val providerParallelism = accountProperties.maxOf { it.parallelRequests }
     private val workerCount =
-        minOf(
-            accountProperties.maxOf { it.parallelRequests },
-            maxOf(1, ceil(requestRate * processingTimeMillis * 2 / 1_000).toInt()),
-        )
+        configuredWorkers.takeIf { it > 0 }
+            ?: minOf(providerParallelism, maxOf(1, ceil(requestRate * processingTimeMillis * 2 / 1_000).toInt()))
     private val processingRate =
         minOf(
             requestRate,
-            workerCount * 1_000.0 / processingTimeMillis,
+            minOf(workerCount, providerParallelism) * 1_000.0 / processingTimeMillis,
         )
-    private val queueCapacity = maxOf(1, (processingRate * QUEUE_WAIT_MILLIS / 1_000).toInt())
+    private val queueCapacity =
+        configuredQueueCapacity.takeIf { it > 0 } ?: maxOf(1, (processingRate * QUEUE_WAIT_MILLIS / 1_000).toInt())
 
     private val paymentExecutor =
         ThreadPoolExecutor(
