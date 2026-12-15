@@ -1,8 +1,13 @@
 package ru.quipy.common.utils
 
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Duration
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+import kotlin.time.Duration.Companion.nanoseconds
 
 class SlidingWindowRateLimiter(
     private val rate: Long,
@@ -11,6 +16,7 @@ class SlidingWindowRateLimiter(
 ) : RateLimiter {
     private val windowNanos = window.toNanos()
     private val lock = ReentrantLock(true)
+    private val asyncWaiters = Mutex()
     private val requests = ArrayDeque<Long>()
 
     init {
@@ -41,6 +47,33 @@ class SlidingWindowRateLimiter(
             return true
         } finally {
             lock.unlock()
+        }
+    }
+
+    suspend fun awaitPermit(timeout: Duration): Boolean {
+        val timeoutNanos = timeout.toNanos()
+        val deadline = System.nanoTime() + timeoutNanos
+        return withTimeoutOrNull(timeoutNanos.nanoseconds) {
+            asyncWaiters.lock()
+            try {
+                awaitPermitBefore(deadline)
+            } finally {
+                asyncWaiters.unlock()
+            }
+        } ?: false
+    }
+
+    private suspend fun awaitPermitBefore(deadline: Long): Boolean {
+        while (true) {
+            val waitNanos =
+                lock.withLock {
+                    if (System.nanoTime() >= deadline) return false
+                    if (acquirePermit()) return true
+                    windowNanos - (nanoTime() - requests.first())
+                }
+            val remaining = deadline - System.nanoTime()
+            if (remaining <= 0) return false
+            delay(minOf(waitNanos.coerceAtLeast(1), remaining).nanoseconds)
         }
     }
 

@@ -12,14 +12,15 @@ class PaymentSystemImpl(
         val logger = LoggerFactory.getLogger(PaymentSystemImpl::class.java)
     }
 
-    override fun submitPaymentRequest(
+    override suspend fun submitPaymentRequest(
         paymentId: UUID,
         amount: Int,
         paymentStartedAt: Long,
         deadline: Long,
+        submittedTransactionId: UUID,
     ) {
-        for (account in paymentAccounts) {
-            account.performPaymentAsync(paymentId, amount, paymentStartedAt, deadline)
+        for ((index, account) in paymentAccounts.withIndex()) {
+            account.performPaymentAsync(paymentId, amount, paymentStartedAt, deadline, submittedTransactionId.takeIf { index == 0 })
         }
     }
 }
